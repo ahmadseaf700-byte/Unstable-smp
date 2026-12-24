@@ -13,6 +13,7 @@ A modded Minecraft Java SMP for collaborative storytelling, role-play, and video
 ## Repository files
 
 - `MODS.md` — base mod list, install sides, and compatibility checklist
+- `MAP.md` — selected UNSTABLE FULL MAP world and safe integration checklist
 - `server.properties.example` — starter server settings
 - `CLIENT_SETUP.md` — instructions for players joining the SMP
 - `.github/workflows/validate.yml` — checks repository setup files (does not host Minecraft)
