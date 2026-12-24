@@ -1,0 +1,18 @@
+# Generated world and runtime data
+/world/
+/world_nether/
+/world_the_end/
+/logs/
+/crash-reports/
+/libraries/
+/versions/
+/mods/*.jar
+/fabric-server-launch*.jar
+/server.jar
+/eula.txt
+
+# Local configuration and secrets
+server.properties
+*.log
+*.bak
+*.zip
