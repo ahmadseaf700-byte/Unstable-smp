@@ -1,0 +1,41 @@
+name: Save Minecraft World Once
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  save-world:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check whether the world is already saved
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view world-backup-v1 --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "already_saved=true" >> "$GITHUB_OUTPUT"
+            echo "World backup already exists; nothing will be downloaded."
+          else
+            echo "already_saved=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download world archive from Google Drive
+        if: steps.check.outputs.already_saved == 'false'
+        run: |
+          python -m pip install --disable-pip-version-check gdown
+          gdown --fuzzy "https://drive.google.com/file/d/1_6f3VYzke6r31nGSgu3zp4Q2dSsqR7oY/view?usp=drivesdk" -O world.zip
+          test -s world.zip
+          unzip -tq world.zip
+
+      - name: Save archive as a GitHub Release
+        if: steps.check.outputs.already_saved == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create world-backup-v1 world.zip \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Minecraft world backup (one-time)" \
+            --notes "One-time archive saved from the user's Google Drive link. The ZIP was checked for archive integrity.";
