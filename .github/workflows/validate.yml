@@ -1,0 +1,36 @@
+name: Validate UNSTABLE SMP setup
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check required project files
+        run: |
+          test -f README.md
+          test -f MODS.md
+          test -f CLIENT_SETUP.md
+          test -f server.properties.example
+
+      - name: Check server properties example
+        run: |
+          grep -q '^online-mode=true$' server.properties.example
+          grep -q '^white-list=true$' server.properties.example
+          grep -q '^gamemode=survival$' server.properties.example
+
+      - name: Check project profile
+        run: |
+          grep -q '1.21.11' README.md
+          grep -q 'Fabric' README.md
