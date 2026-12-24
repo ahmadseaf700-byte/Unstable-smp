@@ -1,0 +1,172 @@
+name: Assemble and validate UNSTABLE SMP
+
+on:
+  workflow_dispatch:
+    inputs:
+      google_drive_file_id:
+        description: "Google Drive file ID for the world ZIP"
+        required: true
+        type: string
+      minecraft_version:
+        description: "Minecraft version"
+        required: true
+        default: "1.21.11"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Download world archive from Google Drive
+        env:
+          DRIVE_FILE_ID: ${{ inputs.google_drive_file_id }}
+        run: |
+          python -m pip install --disable-pip-version-check gdown
+          mkdir -p build/server
+          gdown --id "$DRIVE_FILE_ID" -O build/world.zip
+          test -s build/world.zip
+
+      - name: Validate and safely extract world
+        run: |
+          python - <<'PY'
+          import pathlib, zipfile
+          archive = pathlib.Path("build/world.zip")
+          target = pathlib.Path("build/server/world")
+          target.mkdir(parents=True, exist_ok=True)
+
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"Corrupt ZIP entry: {bad}")
+              for info in z.infolist():
+                  p = pathlib.PurePosixPath(info.filename)
+                  if p.is_absolute() or ".." in p.parts:
+                      raise SystemExit(f"Unsafe path in world archive: {info.filename}")
+              z.extractall(target)
+
+          level_files = list(target.rglob("level.dat"))
+          if not level_files:
+              raise SystemExit("No level.dat found; this ZIP may not contain a Minecraft world.")
+          if len(level_files) > 1:
+              print("Multiple level.dat files found:")
+              for p in level_files[:10]:
+                  print(" -", p)
+              raise SystemExit("World archive contains multiple candidate worlds; please provide one world per ZIP.")
+
+          actual_world = level_files[0].parent
+          if actual_world != target:
+              temp = target.parent / "world-root"
+              actual_world.rename(temp)
+              for child in list(target.iterdir()):
+                  if child.is_dir():
+                      import shutil
+                      shutil.rmtree(child)
+                  else:
+                      child.unlink()
+              temp.rename(target)
+          print("Minecraft world structure validated.")
+          PY
+
+      - name: Download Fabric server launcher
+        env:
+          MC_VERSION: ${{ inputs.minecraft_version }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          from pathlib import Path
+          mc = os.environ["MC_VERSION"]
+          base = f"https://meta.fabricmc.net/v2/versions/loader/{mc}"
+          def get(url):
+              req = urllib.request.Request(url, headers={"User-Agent":"UnstableSMP-Setup/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.load(r)
+          loaders = get(base)
+          stable = [x for x in loaders if x.get("loader",{}).get("stable")]
+          installers = [x for x in get("https://meta.fabricmc.net/v2/versions/installer") if x.get("stable")]
+          if not stable or not installers:
+              raise SystemExit(f"No stable Fabric loader/installer found for {mc}")
+          loader, installer = stable[0]["loader"]["version"], installers[0]["version"]
+          url = f"{base}/{loader}/{installer}/server/jar"
+          req = urllib.request.Request(url, headers={"User-Agent":"UnstableSMP-Setup/1.0"})
+          with urllib.request.urlopen(req, timeout=90) as r:
+              jar = r.read()
+          if not jar.startswith(b"PK"):
+              raise SystemExit("Fabric launcher download is not a valid JAR archive.")
+          Path("build/server/fabric-server-launch.jar").write_bytes(jar)
+          print(f"Fabric loader {loader}; installer {installer}; Minecraft {mc}")
+          PY
+
+      - name: Download stable Fabric mods for selected Minecraft version
+        env:
+          MC_VERSION: ${{ inputs.minecraft_version }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, pathlib, urllib.parse, urllib.request
+          mc = os.environ["MC_VERSION"]
+          projects = ["fabric-api", "lithium", "ferrite-core", "simple-voice-chat"]
+          out = pathlib.Path("build/server/mods")
+          out.mkdir(parents=True, exist_ok=True)
+          def get_json(url):
+              req = urllib.request.Request(url, headers={"User-Agent":"UnstableSMP-Setup/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.load(r)
+          manifest = []
+          for slug in projects:
+              query = urllib.parse.urlencode({
+                  "game_versions": json.dumps([mc]),
+                  "loaders": json.dumps(["fabric"])
+              })
+              versions = get_json(f"https://api.modrinth.com/v2/project/{slug}/version?{query}")
+              stable = [v for v in versions if v.get("version_type") == "release"]
+              if not stable:
+                  print(f"SKIP: no stable Fabric release for {slug} on {mc}")
+                  continue
+              version = stable[0]
+              files = [f for f in version.get("files", []) if f.get("primary")] or version.get("files", [])
+              if not files:
+                  raise SystemExit(f"No file listed for {slug}")
+              f = files[0]
+              req = urllib.request.Request(f["url"], headers={"User-Agent":"UnstableSMP-Setup/1.0"})
+              with urllib.request.urlopen(req, timeout=90) as r:
+                  data = r.read()
+              expected = f.get("hashes", {}).get("sha512")
+              if expected and hashlib.sha512(data).hexdigest().lower() != expected.lower():
+                  raise SystemExit(f"SHA-512 mismatch for {f['filename']}")
+              (out / pathlib.Path(f["filename"]).name).write_bytes(data)
+              manifest.append({"project":slug,"version":version["version_number"],"filename":f["filename"]})
+              print(f"Added {slug} {version['version_number']}")
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+          PY
+
+      - name: Create server properties from example
+        run: |
+          cp server.properties.example build/server/server.properties
+          grep -q '^level-name=world$' build/server/server.properties || echo 'level-name=world' >> build/server/server.properties
+          echo "Server files assembled in the temporary runner workspace."
+
+      - name: Verify assembled files
+        run: |
+          test -s build/server/fabric-server-launch.jar
+          test -s build/server/world/level.dat
+          test -f build/server/server.properties
+          find build/server/mods -maxdepth 1 -type f -printf '%f\n' || true
+          du -sh build/server
+          echo "Assembly and basic world validation completed."
