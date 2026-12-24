@@ -34,3 +34,7 @@ jobs:
         run: |
           grep -q '1.21.11' README.md
           grep -q 'Fabric' README.md
+      - name: Validate shell scripts
+        run: |
+          bash -n scripts/start-server.sh
+          bash -n scripts/backup-world.sh
