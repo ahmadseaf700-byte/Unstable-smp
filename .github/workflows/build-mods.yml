@@ -1,0 +1,106 @@
+name: Build safe Fabric mod bundle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-mods:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Download compatible release mods from Modrinth
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import urllib.parse
+          import urllib.request
+
+          game_version = "1.21.11"
+          projects = [
+              "fabric-api",
+              "lithium",
+              "ferrite-core",
+              "simple-voice-chat",
+          ]
+          out = pathlib.Path("mods")
+          out.mkdir(exist_ok=True)
+
+          def get_json(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={"User-Agent": "ahmadseaf700-byte/Unstable-smp/1.0"}
+              )
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.load(response)
+
+          for slug in projects:
+              query = urllib.parse.urlencode({
+                  "game_versions": json.dumps([game_version]),
+                  "loaders": json.dumps(["fabric"]),
+              })
+              url = f"https://api.modrinth.com/v2/project/{slug}/version?{query}"
+              versions = get_json(url)
+              stable = [v for v in versions if v.get("version_type") == "release"]
+              if not stable:
+                  raise SystemExit(
+                      f"No stable Fabric release found for {slug} on {game_version}"
+                  )
+
+              version = stable[0]
+              files = [f for f in version.get("files", []) if f.get("primary")]
+              if not files:
+                  files = version.get("files", [])
+              if not files:
+                  raise SystemExit(f"No downloadable file listed for {slug}")
+
+              file_info = files[0]
+              filename = pathlib.Path(file_info["filename"]).name
+              destination = out / filename
+              req = urllib.request.Request(
+                  file_info["url"],
+                  headers={"User-Agent": "ahmadseaf700-byte/Unstable-smp/1.0"}
+              )
+              with urllib.request.urlopen(req, timeout=90) as response:
+                  data = response.read()
+
+              expected = file_info.get("hashes", {}).get("sha512")
+              actual = hashlib.sha512(data).hexdigest()
+              if expected and actual.lower() != expected.lower():
+                  raise SystemExit(f"SHA-512 mismatch for {filename}")
+
+              destination.write_bytes(data)
+              print(f"Downloaded {slug}: {version['version_number']} -> {filename}")
+
+          manifest = {
+              "minecraft": game_version,
+              "loader": "fabric",
+              "mods": projects,
+              "note": "Stable releases selected from Modrinth API at workflow run time."
+          }
+          pathlib.Path("mods/manifest.json").write_text(
+              json.dumps(manifest, indent=2), encoding="utf-8"
+          )
+          PY
+
+      - name: Package mod bundle
+        run: |
+          cd mods
+          zip -9 -r ../fabric-1.21.11-mods.zip .
+
+      - name: Upload mod bundle as temporary workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabric-1.21.11-mods
+          path: fabric-1.21.11-mods.zip
+          if-no-files-found: error
+          retention-days: 7
